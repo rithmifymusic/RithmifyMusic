@@ -57,7 +57,7 @@ const ICON = {
 };
 const SI_RADIO_STATIONS = [
   { id: 'val202', name: 'Val 202', freq: '98.9 FM', style: 'Pop · rock · aktualno', group: 'Pop', color: '#f07043', stream: 'https://mp3.rtvslo.si/val202', page: 'https://siradio.si/val202/', logo: 'val202', bands: ['FM', 'DAB'] },
-  { id: 'ena', name: 'Radio 1', freq: '89.7 FM', style: 'Največji hiti', group: 'Pop', color: '#ee4266', stream: 'https://live.radio.si/Radio1', page: 'https://siradio.si/ena/', logo: 'ena', bands: ['FM', 'DAB'] },
+  { id: 'ena', name: 'Radio 1', freq: '89.7 FM', style: 'Največji hiti', group: 'Pop', color: '#ee4266', stream: 'https://live.radio.si/Radio1', page: 'https://siradio.si/ena/', logo: 'ena', bands: ['FM', 'DAB'], video: 'https://hls.radio1.si/Radio1/index.m3u8' },
   { id: 'frajer', name: 'Radio Frajer', freq: 'Spletni radio', style: 'Domaci in tuji hiti', group: 'Domaca', color: '#cf5b47', stream: 'https://stream.nextmedia.si/proxy/frajer_1?mp=/frajer', page: 'https://radiofrajer.si/', logo: 'radio-frajer', bands: ['DAB'] },
   { id: 'juboks', name: 'Radio Juboks', freq: 'DAB+', style: 'Domaci in tuji hiti � nostalgija', group: 'DAB', color: '#d4a63c', stream: 'https://stream.nextmedia.si/proxy/juboks_1?mp=/juboks?uid=jubweb', page: 'https://www.juboks.si/live/juboks', logo: 'juboks', bands: ['DAB'] },
   { id: 'center-x', name: 'Center X', freq: 'Spletni radio', style: 'Gen X hiti · 70., 80. in 90. leta', group: '80-ta', color: '#03c39a', stream: 'https://stream.nextmedia.si/proxy/centerx_1?mp=/centerx?uid=gexweb', page: 'https://centerx.si/', logo: 'center-x', bands: ['DAB'] },
@@ -276,7 +276,9 @@ let stationCategory = 'Vse';
 // Two audio decks and two YouTube players allow the next track to overlap the current one.
 const audioEls = [$('#audio'), h('audio', { preload: 'auto' })];
 let audio = audioEls[0];
-const radioAudio = new Audio();
+// A <video> so a station's live video (Radio 1) can play through the same element, volume and visualizer.
+const radioAudio = document.getElementById('radio-el');
+let liveHls = null;
 radioAudio.preload = 'none';
 const podcastAudio = new Audio();
 podcastAudio.preload = 'metadata';
@@ -835,7 +837,40 @@ function stopEngines() {
   podcastAudio.pause();
   for (const p of ytPlayers) p.pauseVideo?.();
 }
+function liveVideoUrl(t) {
+  return t?.type === 'radio' ? SI_RADIO_STATIONS.find((s) => s.id === t.station?.id)?.video || '' : '';
+}
+function liveWanted() {
+  const b = document.body.classList;
+  return b.contains('theater') || b.contains('np');
+}
+async function startLive(url) {
+  const generation = ++radioStartGeneration;
+  radioStartPending = false;
+  if (!window.Hls?.isSupported()) { toast('Videa v živo ni mogoče predvajati.'); return false; }
+  radioAudio.pause();
+  liveHls = new Hls({ lowLatencyMode: true });
+  liveHls.on(Hls.Events.ERROR, (_e, d) => { if (d.fatal) toast(`${cur?.title || 'Radio'}: videa v živo trenutno ni mogoče predvajati.`); });
+  liveHls.loadSource(url);
+  liveHls.attachMedia(radioAudio);
+  try {
+    await radioAudio.play();
+    return generation === radioStartGeneration;
+  } catch (error) {
+    console.warn('Live video failed:', error);
+    return false;
+  }
+}
+function stopLive() {
+  if (!liveHls) return;
+  liveHls.destroy();
+  liveHls = null;
+  radioAudio.removeAttribute('src');
+  radioAudio.load();
+}
 async function playRadioStreams(track) {
+  stopLive();
+  if (liveWanted() && liveVideoUrl(track)) return startLive(liveVideoUrl(track));
   const streams = [...new Set([track.stream, ...(track.station?.streams || [])]
     .filter((url) => typeof url === 'string' && /^https?:\/\//.test(url)))];
   const generation = ++radioStartGeneration;
@@ -1532,6 +1567,7 @@ function updateNow() {
   $('#player').style.setProperty('--cover', cover ? `url("${cover.replace(/["\\]/g, '')}")` : 'none');
   updatePlayBtn();
   syncNp();
+  syncLive();
   if ('mediaSession' in navigator) {
     navigator.mediaSession.metadata = cur ? new MediaMetadata({
       title: cur.title,
@@ -2100,8 +2136,9 @@ function syncNp() {
   const t = cur;
   if ((t ? t.id : null) !== npTrackId) {
     npTrackId = t ? t.id : null;
-    npRefs.art.replaceChildren(...(t && t.type !== 'yt' ? [coverEl(t, 'np-cover')] : []));
-    document.body.classList.toggle('np-video', !!t && t.type === 'yt');
+    const video = !!t && (t.type === 'yt' || !!liveVideoUrl(t));
+    npRefs.art.replaceChildren(...(t && !video ? [coverEl(t, 'np-cover')] : []));
+    document.body.classList.toggle('np-video', video);
   }
   npRefs.title.textContent = t ? t.title : 'Nič se ne predvaja';
   npRefs.artist.textContent = t ? t.artist : '';
@@ -2132,6 +2169,7 @@ async function openNp() {
   closeLyricsFull();
   if (!fullscreen) { await toggleFullscreen(); npEnteredFs = true; }
   syncNp();
+  syncLive();
   npWake();
 }
 async function closeNp() {
@@ -2141,6 +2179,7 @@ async function closeNp() {
   document.body.classList.remove('np', 'np-video', 'np-idle', 'np-lyrics');
   npRefs.lyr?.classList.remove('on');
   clearTimeout(npIdleTimer);
+  syncLive();
   if (npEnteredFs && fullscreen) await toggleFullscreen();
   npEnteredFs = false;
 }
@@ -2161,10 +2200,22 @@ function setTheater(on) {
   document.body.classList.toggle('theater', on);
   $('#btn-theater').classList.toggle('on', on);
   if (on) layoutTheater();
+  syncLive();
+}
+// Radio live video (e.g. Radio 1) in theater / full-screen view: radioAudio switches from the audio
+// stream to the station's HLS video, so sound and picture stay in sync and our controls still apply.
+function syncLive() {
+  const on = !!liveVideoUrl(cur) && liveWanted();
+  document.body.classList.toggle('live-video', on);
+  if (on === !!liveHls) return;
+  const playing = cur?.type === 'radio' && (!radioAudio.paused || radioStartPending);
+  if (on) { if (playing) playRadioStreams(cur); return; }
+  stopLive();
+  if (playing) playRadioStreams(cur);
 }
 $('#btn-theater').innerHTML = svg('M3 5h18v14H3zm2 2v10h14V7z', 18);
 $('#btn-theater').onclick = () => {
-  if (!theater && !(cur && cur.type === 'yt')) { toast('Prikaz velja za YouTube videe.'); return; }
+  if (!theater && !(cur && (cur.type === 'yt' || liveVideoUrl(cur)))) { toast('Prikaz velja za YouTube videe in radie z videom v živo.'); return; }
   setTheater(!theater);
 };
 new ResizeObserver(() => { if (theater) layoutTheater(); }).observe($('#content'));

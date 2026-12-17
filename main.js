@@ -223,6 +223,7 @@ function startServer() {
       return;
     }
     if (pathname === '/vendor/socket.io.js') return serveFile(req, res, socketClient);
+    if (pathname === '/vendor/hls.js') return serveFile(req, res, path.join(__dirname, 'node_modules', 'hls.js', 'dist', 'hls.min.js'));
     if (pathname.startsWith('/media/')) {
       const name = path.basename(pathname);
       return serveFile(req, res, path.join(offlineDir, name));
